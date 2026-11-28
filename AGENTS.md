@@ -21,7 +21,7 @@ terraform -chdir=infra/github init -input=false -backend=false && terraform -chd
 terraform test
 # Infra-plan script and pre-push tests
 uv run --no-project --with pytest pytest scripts/infra-plan
-# Lint the script as generated projects will (CI runs the same; ADR 004)
+# Lint the script (CI runs the same; ADR 004)
 uvx black --check scripts/infra-plan/infra_plan.py && uvx ruff check --isolated scripts/infra-plan/infra_plan.py && uvx mypy --strict scripts/infra-plan/infra_plan.py
 # Plan infra/github and post it to the branch's PR (needs uv)
 scripts/infra-plan/infra_plan.py
@@ -31,12 +31,14 @@ scripts/infra-plan/infra_plan.py
 
 - Repo root `*.tf` — the module: one GitHub repo with the todofixthis standard settings and rulesets.
 - `infra/github/` — this repo's own configuration, provisioned by the module via `source = "../.."`. Source of truth for this repo's GitHub settings; never change them in the GitHub UI.
-- `scripts/infra-plan/` — the infra-plan script, `infra_plan.py` (Python, standard library only, run by uv; ADR 004), and its pytest tests. `infra_plan.py` is the canonical copy: each template repo (`todofixthis/cookiecutter-py`, `todofixthis/cookiecutter-browser-plugin`) ships a copy byte-identical to this one at the tag it pins; only `.infra-paths` differs. A script change therefore reaches a template only after release, copied by hand onto its module-bump PR (the Renovate PR bumping the module tag). The plan comment must start with `<!-- infra-plan -->`, which later runs use to find and update it; changing that marker leaves old comments unfound, so the next run posts a duplicate. It must also carry `<!-- infra-hash: … -->`, which CI matches: changing that means changing `.github/workflows/ci.yml` here in the same PR, and each template's generated-project workflow on its module-bump PR; projects already generated keep their old copies until updated by hand, so say so in the release notes.
+- `scripts/infra-plan/` — the infra-plan script, `infra_plan.py` (Python, standard library only, run by uv; ADR 004), and its pytest tests. It gates this repo's own infra PRs (ADR 007); no other repo carries a copy, since generated projects plan by hand (cookiecutter-py ADR 025). The plan comment must start with `<!-- infra-plan -->`, which later runs use to find and update it; changing that marker leaves old comments unfound, so the next run posts a duplicate. It must also carry `<!-- infra-hash: … -->`, which CI matches: changing that means changing `.github/workflows/ci.yml` in the same PR.
 - `tests/` — `terraform test` files for the module.
 
 ## Module rules
 
-- Create the rulesets whatever the visibility, and keep `archive_on_destroy = true` (ADR 001).
+- Create the rulesets for public repos only, and keep `archive_on_destroy = true` (ADR 008).
+- Gate every ruleset on `local.enable_rulesets`, and add it to the `private_repo_omits_rulesets` and `public_repo_gets_every_ruleset` test runs.
+- Keep every `moved` block, since a dependent may skip releases, and add one whenever a resource's address changes.
 - Keep the `security_and_analysis` block's `for_each` exactly `local.enable_security_and_analysis ? [1] : []`; the tests rely on it.
 - `terraform test` runs must stay `command = plan`: the push step is built in and unmocked.
 
@@ -62,7 +64,7 @@ Never put secrets in Terraform: no `sensitive` inputs, no `*_secret` resources (
 
 ## Releases
 
-Before opening the release PR, bump the `?ref=` in `README.md`'s usage example to the new tag through an ordinary PR into `develop`. Then open the release PR from `develop` into `main` and leave the merge to the maintainer. Once it merges, tag `vX.Y.Z` (annotated) on `main`, then merge `origin/main` back into `develop`. Never move or delete a published tag: dependents fetch modules by tag, so a moved tag changes their next `init` without a bump PR or a plan. That back-merge (fast-forward when it can) is pushed with the Admin bypass, so hand that push to the maintainer unless they've asked you to make it. Publish a GitHub release for the tag, with notes drafted by the `phx:writing-release-notes` skill. The notes call out any change to `scripts/infra-plan/infra_plan.py` (template repos need the copy, plus whatever the template-side consequences in its ADRs list, such as ADR 004's for the move to Python) and any provider-constraint change (dependents need a lock update).
+Before opening the release PR, bump the `?ref=` in `README.md`'s usage example to the new tag through an ordinary PR into `develop`. Then open the release PR from `develop` into `main` and leave the merge to the maintainer. Once it merges, tag `vX.Y.Z` (annotated) on `main`, then merge `origin/main` back into `develop`. Never move or delete a published tag: dependents fetch modules by tag, so a moved tag changes their next `init` without a bump PR or a plan. That back-merge (fast-forward when it can) is pushed with the Admin bypass, so hand that push to the maintainer unless they've asked you to make it. Publish a GitHub release for the tag, with notes drafted by the `phx:writing-release-notes` skill. The notes call out any provider-constraint change (dependents need a lock update), any address a `moved` block shifts, and any change to what a visibility gets. Once the release is published, point the maintainer to `README.md`'s "Rolling out a release": every dependent's bump is planned and applied from their machine, so never merge or apply one yourself.
 
 ## Code Comments
 
