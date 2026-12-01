@@ -37,6 +37,7 @@ scripts/infra-plan/infra_plan.py
 ## Module rules
 
 - Create the rulesets for public repos only, and keep `archive_on_destroy = true` (ADR 008).
+- Give no bypass to `trunk-main` or `tags-release`, and on `trunk-develop` only to the Admin role and the Apps in `develop_bypass_app_ids` (ADR 009).
 - Gate every ruleset on `local.enable_rulesets`, and add it to the `private_repo_omits_rulesets` and `public_repo_gets_every_ruleset` test runs.
 - Keep every `moved` block, since a dependent may skip releases, and add one whenever a resource's address changes.
 - Keep the `security_and_analysis` block's `for_each` exactly `local.enable_security_and_analysis ? [1] : []`; the tests rely on it.
