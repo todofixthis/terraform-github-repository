@@ -3,6 +3,17 @@ variable "description" {
   type        = string
 }
 
+variable "develop_bypass_app_ids" {
+  default     = []
+  description = "IDs of GitHub Apps that may always bypass trunk-develop beside the Admin role, so a release workflow running as an App can push its back-merge of main into develop (ADR 009). App IDs, not installation IDs or slugs: GitHub won't resolve a private App's slug for the provider. No effect on a private repo, which gets no rulesets. Empty for none."
+  type        = list(number)
+
+  validation {
+    condition     = alltrue([for id in var.develop_bypass_app_ids : id > 0 && floor(id) == id]) && length(distinct(var.develop_bypass_app_ids)) == length(var.develop_bypass_app_ids)
+    error_message = "develop_bypass_app_ids must hold distinct, positive whole-number App IDs."
+  }
+}
+
 variable "homepage_url" {
   default     = null
   description = "Repository homepage URL, linking the repo to its docs (the templates pass the ReadTheDocs URL). Null for none, e.g. for a private repo whose docs ReadTheDocs can't build."

@@ -131,9 +131,10 @@ resource "github_branch_default" "this" {
 
 # Makes changes reach develop and main through PRs that pass an up-to-date
 # gate check with review threads resolved, so untested code can't land on
-# either. Only develop lets admins bypass, for the release back-merge. Created
-# after the push: trunk-main has no bypass, so it would block the push that
-# creates main. Public repos only (ADR 008)
+# either. Only develop has a bypass, for the release back-merge: the Admin
+# role and any App in develop_bypass_app_ids (ADR 009). Created after the
+# push: trunk-main has no bypass, so it would block the push that creates
+# main. Public repos only (ADR 008)
 resource "github_repository_ruleset" "trunk" {
   for_each = local.enable_rulesets ? local.trunk_branches : toset([])
 
@@ -148,6 +149,16 @@ resource "github_repository_ruleset" "trunk" {
     content {
       actor_id    = local.admin_repository_role_id
       actor_type  = "RepositoryRole"
+      bypass_mode = "always"
+    }
+  }
+
+  dynamic "bypass_actors" {
+    for_each = each.key == "develop" ? var.develop_bypass_app_ids : []
+
+    content {
+      actor_id    = bypass_actors.value
+      actor_type  = "Integration"
       bypass_mode = "always"
     }
   }
