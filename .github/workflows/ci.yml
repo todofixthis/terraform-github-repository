@@ -132,11 +132,34 @@ jobs:
 
   # The single required status check. Skipped jobs would deadlock a ruleset that
   # required them directly; depending on them here collapses that into one result.
+  # TEMPORARY PROBE, removed before review: one leg times out (cancelled), the
+  # other passes, to show what needs.probe.result reports for the matrix
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [cancelled, success]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Sleep past the timeout on the cancelled leg
+        if: matrix.leg == 'cancelled'
+        run: sleep 150
+
+      - name: Pass on the success leg
+        if: matrix.leg == 'success'
+        run: echo "✅ success leg"
+
   gate:
-    needs: [changes, infra-plan, scripts, terraform]
+    needs: [changes, infra-plan, probe, scripts, terraform]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Show what gate sees (TEMPORARY PROBE)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS"
+
       - name: Fail if any check failed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: |
