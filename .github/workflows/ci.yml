@@ -79,12 +79,10 @@ jobs:
           terraform -chdir=infra/github validate
           git diff --exit-code infra/github/.terraform.lock.hcl
 
+  # Linux only: the script is stdlib Python run by uv, calling only git, gh and
+  # terraform, so macOS added nothing but runner queues (ADR 010)
   scripts:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -137,11 +135,23 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Fail if any check failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      # Passes only on results known to be good, so a result GitHub adds later
+      # fails rather than slipping through. needs passed a matrix whose leg
+      # was cancelled before it got a runner, so keep every job here
+      # matrix-free (ADR 010). The results are printed even on a pass, so a
+      # red run with a green gate shows what needs reported
+      - name: Fail unless every needed job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "❌ a required job failed or was cancelled"
-          exit 1
+          echo "▶️ needed job results:"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "❌ needed jobs that didn't pass:"
+            echo "$bad"
+            exit 1
+          fi
 
       - name: Report success
         run: echo "✅ every required job passed or was skipped"

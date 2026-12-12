@@ -20,8 +20,9 @@ BOTH_PATTERNS = pytest.mark.parametrize(
     "pattern", [MODULE_PATTERN, PROJECT_PATTERN], ids=["module", "project"]
 )
 # Pinned per pattern from the original bash implementation, so a plan comment
-# posted by either version matches CI. A mismatch on one platform means the
-# hash isn't portable.
+# posted by either version matches CI. CI runs only on Linux (ADR 010), so a
+# hash that differs on the maintainer's Mac shows as a plan comment CI
+# doesn't match, not as a failure here.
 GOLDEN_HASHES = {
     MODULE_PATTERN: "b69ad3327bdbcd34bd061429df19e5d9999c0f89",
     PROJECT_PATTERN: "2a10bd4297bb11b363727d9c77c879fbcbacf2e3",
