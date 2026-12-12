@@ -129,7 +129,7 @@ run "trunk_main_has_no_bypass" {
 }
 
 # develop lets the Admin role bypass, which the release back-merge needs, and
-# nobody else
+# nobody else unless the caller names an App
 run "trunk_develop_bypass_is_admin_only" {
   command = plan
 
@@ -146,6 +146,81 @@ run "trunk_develop_bypass_is_admin_only" {
     )
     error_message = "trunk-develop's bypass actor must be the Admin role, always."
   }
+}
+
+# An App in develop_bypass_app_ids may always bypass develop after the Admin
+# role, so a release workflow running as that App can push its back-merge, and
+# gains no bypass on main or the tags (ADR 009)
+run "develop_bypass_app_ids_bypass_develop_only" {
+  command = plan
+
+  variables {
+    develop_bypass_app_ids = [4451198]
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.trunk["develop"].bypass_actors) == 2
+      && try(github_repository_ruleset.trunk["develop"].bypass_actors[0].actor_type, null) == "RepositoryRole"
+      && try(github_repository_ruleset.trunk["develop"].bypass_actors[1].actor_id, null) == 4451198
+      && try(github_repository_ruleset.trunk["develop"].bypass_actors[1].actor_type, null) == "Integration"
+      && try(github_repository_ruleset.trunk["develop"].bypass_actors[1].bypass_mode, null) == "always"
+    )
+    error_message = "trunk-develop must list the Admin role, then each App in develop_bypass_app_ids, always."
+  }
+
+  assert {
+    condition = (
+      length(github_repository_ruleset.trunk["main"].bypass_actors) == 0
+      && length(github_repository_ruleset.tags_release[0].bypass_actors) == 0
+    )
+    error_message = "An App in develop_bypass_app_ids must not bypass trunk-main or tags-release."
+  }
+}
+
+# An App ID of zero is refused at plan time rather than at the API
+run "develop_bypass_app_ids_rejects_zero" {
+  command = plan
+
+  variables {
+    develop_bypass_app_ids = [0]
+  }
+
+  expect_failures = [var.develop_bypass_app_ids]
+}
+
+# A negative App ID is refused at plan time rather than at the API
+run "develop_bypass_app_ids_rejects_negative" {
+  command = plan
+
+  variables {
+    develop_bypass_app_ids = [-4451198]
+  }
+
+  expect_failures = [var.develop_bypass_app_ids]
+}
+
+# A fractional App ID is refused at plan time rather than at the API
+run "develop_bypass_app_ids_rejects_fraction" {
+  command = plan
+
+  variables {
+    develop_bypass_app_ids = [4451198.5]
+  }
+
+  expect_failures = [var.develop_bypass_app_ids]
+}
+
+# The same App listed twice is refused at plan time, since GitHub would refuse
+# the duplicate bypass actor at apply
+run "develop_bypass_app_ids_rejects_duplicates" {
+  command = plan
+
+  variables {
+    develop_bypass_app_ids = [4451198, 4451198]
+  }
+
+  expect_failures = [var.develop_bypass_app_ids]
 }
 
 # Both trunk branches target their own ref, require an up-to-date passing gate

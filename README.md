@@ -7,7 +7,7 @@ A Terraform module that creates a GitHub repo with the standard configuration of
 - **Merging:** merge commits only, titled from the PR title and described from its body. Branches are deleted on merge; auto-merge and the "Update branch" button are off.
 - **Features:** issues on; wiki, projects and discussions off.
 - **Security:** secret scanning and push protection on for public repos; Dependabot alerts on; Dependabot security updates off (Renovate opens update PRs).
-- **Branches:** `develop` is the default. `trunk-develop` and `trunk-main` block deletion and force-pushes, and require a PR with resolved threads and a passing, up-to-date `gate` check. The Admin role can bypass `trunk-develop`; nothing bypasses `trunk-main`.
+- **Branches:** `develop` is the default. `trunk-develop` and `trunk-main` block deletion and force-pushes, and require a PR with resolved threads and a passing, up-to-date `gate` check. The Admin role, and any GitHub App in `develop_bypass_app_ids`, can bypass `trunk-develop`; nothing bypasses `trunk-main`.
 - **Tags:** `tags-release` blocks deleting or moving any tag.
 - **Private repos:** from v1.2.0, no rulesets, since GitHub Free refuses them on a private repo, even reads ([ADR 008](docs/adr/008-share-the-github-repo-standard-as-a-versioned-module-with-rulesets-on-public-repos-only.md)). The first apply after it goes public creates them, so its `gate` job (see [Usage](#usage)) must exist by then.
 - **Destroy:** archives the repo rather than deleting it, after removing its rulesets and alert settings. The archived repo keeps its name, so applying again with the same `name` fails until you unarchive and `terraform import` it.
@@ -29,7 +29,7 @@ provider "github" {
 }
 
 module "repository" {
-  source = "github.com/todofixthis/terraform-github-repository?ref=v1.2.0"
+  source = "github.com/todofixthis/terraform-github-repository?ref=v1.3.0"
 
   description = "A short description of the project"
   name        = "my-project"
@@ -48,12 +48,14 @@ Before the first apply:
 After the first apply:
 
 - **Renovate.** If Renovate is installed for selected repositories only, add the new repo at <https://github.com/settings/installations> → Renovate → Configure → Repository access. The module can't do it: GitHub's installation endpoints reject the OAuth token `gh` uses, even for reads, so managing it in Terraform would need a PAT (untested) for every plan.
+- **A release App.** If `develop_bypass_app_ids` names an App, install it on the new repo from the App's settings. The module can't, for the same reason as Renovate.
 - **Watching.** Unless the new repo already shows as watched, click Watch → All Activity on it. The module leaves this out by design: a watch belongs to a person, not the repo ([ADR 005](docs/adr/005-keep-personal-preferences-out-of-the-module.md)).
 
 | Input | Default | Notes |
 |---|---|---|
 | `name` | — | Repository name |
 | `description` | — | Repository description |
+| `develop_bypass_app_ids` | `[]` | GitHub Apps that may bypass `trunk-develop`, such as a release App pushing its back-merge. Give each App's App ID, shown on its settings page or in an existing ruleset's bypass list, not its installation ID or client ID. Slugs don't work: GitHub won't resolve a private App's slug ([ADR 009](docs/adr/009-let-github-apps-bypass-trunk-develop-by-app-id.md)). Has no effect on a private repo, which gets no rulesets. |
 | `homepage_url` | `null` | |
 | `topics` | `[]` | |
 | `visibility` | `"public"` | `"public"` or `"private"`. Private repos skip the rulesets, secret scanning and push protection. |
@@ -68,7 +70,7 @@ Going from private to public takes two steps, because the provider can't do it i
 To bring a repo that already exists under the module, import its settings rather than creating them ([ADR 006](docs/adr/006-adopt-existing-repos-by-import-pushing-only-missing-branches.md)). Adopt public repos only. A private repo would gain no rulesets, and the steps below list and import them. The todofixthis private repos stay configured by hand: they use `main` alone and take direct pushes there, which a `develop` default branch would break ([ADR 008](docs/adr/008-share-the-github-repo-standard-as-a-versioned-module-with-rulesets-on-public-repos-only.md)). The checklists under [Usage](#usage) still apply: in particular, the repo's CI needs a job named `gate`, or nothing can merge once the rulesets apply.
 
 1. **Sync the trunk branches.** Fetch, and make sure local `develop` and `main` exist. The push step pushes only the branches the remote lacks, so for a `main`-only repo, local `develop` becomes the remote's: branch it from an up-to-date `main`. If a hand-made ruleset there already covers `develop` without a bypass, it blocks that push and the apply fails, so narrow it to `main` first.
-2. **List the repo's rulesets:** `gh api repos/<owner>/<name>/rulesets -q '.[] | "\(.id) \(.name) \(.target)"'`.
+2. **List the repo's rulesets:** `gh api repos/<owner>/<name>/rulesets -q '.[] | "\(.id) \(.name) \(.target)"'`. For each branch ruleset, also list who can bypass it: `gh api repos/<owner>/<name>/rulesets/<id> -q '.bypass_actors'`. An `Integration` actor is a GitHub App, and its `actor_id` is the App ID that step 4 needs.
 3. **Add `import` blocks** to the root module, beside the `module` block. Import each hand-made ruleset under the module address it most resembles, so the apply that takes it over also rewrites it and a branch already protected stays protected. A ruleset covering both trunk branches becomes `trunk["develop"]`, and the module creates `trunk["main"]`, leaving `main` unprotected for the seconds between the two. Leave out any address with no ruleset to import, and the module creates it.
 
    ```hcl
@@ -111,7 +113,14 @@ To bring a repo that already exists under the module, import its settings rather
    }
    ```
 
-4. **Set the module's inputs to match the repo.** `visibility` defaults to `"public"`, which suits the public repos adoption is for. Set `description`, `homepage_url` and `topics` to the repo's current values, unless you mean to change them: the plan overwrites them with the inputs.
+4. **Set the module's inputs to match the repo.** `visibility` defaults to `"public"`, which suits the public repos adoption is for. Set `description`, `homepage_url` and `topics` to the repo's current values, unless you mean to change them: the plan overwrites them with the inputs. If an App can bypass the repo's `develop` ruleset, such as a release App pushing its back-merge, pass its ID in the `module` block's `develop_bypass_app_ids`, or the plan removes its bypass. Name the App in a comment on the line before:
+
+   ```hcl
+   # phx-claude-siat-releaser, which pushes the release back-merge
+   develop_bypass_app_ids = [4451198]
+   ```
+
+   Any other bypass actor on `develop`, and any bypass on `main` or a tag ruleset, has no input: the plan removes it.
 5. **Plan.** Each import shows beside the changes it makes. Read the `github_repository` diff as closely as the rulesets: an unintended visibility or description change there is an ordinary update. Apart from the new push step, nothing should be created except module rulesets you didn't import, and anything replaced or destroyed means stop and check before applying.
 6. **Apply, and delete any ruleset left over.** A hand-made ruleset you didn't import still applies alongside the module's.
 
