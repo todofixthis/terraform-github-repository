@@ -69,9 +69,9 @@ Going from private to public takes two steps, because the provider can't do it i
 
 To bring a repo that already exists under the module, import its settings rather than creating them ([ADR 006](docs/adr/006-adopt-existing-repos-by-import-pushing-only-missing-branches.md)). Adopt public repos only. A private repo would gain no rulesets, and the steps below list and import them. The todofixthis private repos stay configured by hand: they use `main` alone and take direct pushes there, which a `develop` default branch would break ([ADR 008](docs/adr/008-share-the-github-repo-standard-as-a-versioned-module-with-rulesets-on-public-repos-only.md)). The checklists under [Usage](#usage) still apply: in particular, the repo's CI needs a job named `gate`, or nothing can merge once the rulesets apply.
 
-1. **Sync the trunk branches.** Fetch, and make sure local `develop` and `main` exist. The push step pushes only the branches the remote lacks, so for a `main`-only repo, local `develop` becomes the remote's: branch it from an up-to-date `main`. If a hand-made ruleset there already covers `develop` without a bypass, it blocks that push and the apply fails, so narrow it to `main` first.
+1. **Sync the trunk branches.** Fetch. Where the remote has both `develop` and `main`, make sure both exist locally too. A `main`-only repo gets its `develop` at step 7, pushed by the module's push step, which pushes only the branches the remote lacks. If a hand-made ruleset targets `develop` without a bypass, by name or by a pattern such as `~ALL`, it can block that push and fail the apply, so narrow it to `main` first. A ruleset on `~DEFAULT_BRANCH` doesn't, since the default is still `main` when the push runs.
 2. **List the repo's rulesets:** `gh api repos/<owner>/<name>/rulesets -q '.[] | "\(.id) \(.name) \(.target)"'`. For each branch ruleset, also list who can bypass it: `gh api repos/<owner>/<name>/rulesets/<id> -q '.bypass_actors'`. An `Integration` actor is a GitHub App, and its `actor_id` is the App ID that step 4 needs.
-3. **Add `import` blocks** to the root module, beside the `module` block. Import each hand-made ruleset under the module address it most resembles, so the apply that takes it over also rewrites it and a branch already protected stays protected. A ruleset covering both trunk branches becomes `trunk["develop"]`, and the module creates `trunk["main"]`, leaving `main` unprotected for the seconds between the two. Leave out any address with no ruleset to import, and the module creates it.
+3. **Add `import` blocks** to the root module, beside the `module` block. Import each hand-made ruleset under the module address it most resembles, so the apply that takes it over also rewrites it and a branch already protected stays protected. A ruleset covering both trunk branches becomes the trunk it protects today: `trunk["main"]` for a `main`-only repo, otherwise `trunk["develop"]`. The module creates the other, which leaves that branch unprotected only until the same apply creates it. Leave out any address with no ruleset to import, and the module creates it.
 
    ```hcl
    import {
@@ -120,11 +120,29 @@ To bring a repo that already exists under the module, import its settings rather
    develop_bypass_app_ids = [4451198]
    ```
 
-   Any other bypass actor on `develop`, and any bypass on `main` or a tag ruleset, has no input: the plan removes it.
-5. **Plan.** Each import shows beside the changes it makes. Read the `github_repository` diff as closely as the rulesets: an unintended visibility or description change there is an ordinary update. Apart from the new push step, nothing should be created except module rulesets you didn't import, and anything replaced or destroyed means stop and check before applying.
-6. **Apply, and delete any ruleset left over.** A hand-made ruleset you didn't import still applies alongside the module's.
+   Any other bypass actor on `develop`, and any bypass on `main` or a tag ruleset, has no input: the plan removes it. On a `main`-only repo, an App's bypass sits on the `main` ruleset, so the apply removes it and the App's pushes to `main` stop working. Pass its ID only if its flow will push to `develop` instead, and change that flow first.
+5. **Lock the provider** for every platform a plan runs on, and commit the lock. `init` records the current platform's `h1:` hash alone, so an `init` on another platform would otherwise rewrite the lock:
+
+   ```bash
+   terraform -chdir=infra/github init -input=false
+   terraform -chdir=infra/github providers lock -platform=darwin_amd64 -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64
+   ```
+6. **Plan, and open the adoption PR.** Each import shows beside the changes it makes. Read the `github_repository` diff as closely as the rulesets: an unintended visibility or description change there is an ordinary update. Apart from the new push step, nothing should be created except module rulesets you didn't import, and anything replaced or destroyed means stop and check before applying. The PR targets `develop`, or `main` for a `main`-only repo, which has no `develop` yet.
+7. **After it merges, apply from an up-to-date checkout:** `develop` for a repo already on both trunks. A `main`-only repo branches its `develop` from the merged `main` first, and checks just before the apply that nothing has merged since, or the push step publishes a stale `develop`:
+
+   ```bash
+   git switch main && git pull --ff-only && git branch develop main
+   terraform -chdir=infra/github init -input=false
+   terraform -chdir=infra/github plan -input=false
+   git fetch origin && test "$(git rev-parse develop)" = "$(git rev-parse origin/main)" && terraform -chdir=infra/github apply
+   ```
+
+   If the `test` fails, `main` moved: rerun from the top with `git branch -f develop main` in place of `git branch develop main`.
+8. **Check what the plan couldn't show, and delete any ruleset left over.** A hand-made ruleset you didn't import still applies alongside the module's. The provider can't manage a pull-request rule's `require_extra_approval_for_unattributed_changes`. Every trunk ruleset the module has created or rewritten so far reads `true`, a rewritten import included. Check each with `gh api repos/<owner>/<name>/rulesets/<id> -q '.rules[]|select(.type=="pull_request").parameters.require_extra_approval_for_unattributed_changes'`, and if one reads `false`, turn it back on in the ruleset's settings page: no apply touches it. Where the default branch moved to `develop`, Renovate retargets its own open PRs on its next run. Retarget any it leaves with `gh pr edit <n> --base develop`, and don't close one: Renovate then ignores that version.
 
 Then remove the `import` blocks in a follow-up PR. Left in, a module release that renames one of these addresses would fail the repo's plan.
+
+For worked examples of `main`-only repos, see todofixthis/cookiecutter-browser-plugin [#86](https://github.com/todofixthis/cookiecutter-browser-plugin/pull/86), whose ruleset covered both trunks and was imported as `trunk["main"]`, and todofixthis/purrductivity [#12](https://github.com/todofixthis/purrductivity/pull/12), which had no rulesets to import. Each PR's description holds its plan and after-merge steps, and [#87](https://github.com/todofixthis/cookiecutter-browser-plugin/pull/87) and [#15](https://github.com/todofixthis/purrductivity/pull/15) are their follow-ups.
 
 ## Previewing infra changes
 
