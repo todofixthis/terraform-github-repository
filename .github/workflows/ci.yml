@@ -4,8 +4,10 @@ on:
   pull_request:
     branches: [develop, main]
 
-# The plan-comment check lists PR comments; nothing here writes
+# The plan-comment check lists PR comments and gate lists the run's jobs;
+# nothing here writes
 permissions:
+  actions: read
   contents: read
   issues: read
   pull-requests: read
@@ -132,39 +134,59 @@ jobs:
 
   # The single required status check. Skipped jobs would deadlock a ruleset that
   # required them directly; depending on them here collapses that into one result.
-  # TEMPORARY PROBE, removed before review: one leg times out (cancelled), the
-  # other passes, to show what needs.probe.result reports for the matrix
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [cancelled, success]
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - name: Sleep past the timeout on the cancelled leg
-        if: matrix.leg == 'cancelled'
-        run: sleep 150
-
-      - name: Pass on the success leg
-        if: matrix.leg == 'success'
-        run: echo "✅ success leg"
-
+  # Every other job must stay in needs: the job check below fails on any job
+  # that hasn't concluded yet (ADR 010)
   gate:
-    needs: [changes, infra-plan, probe, scripts, terraform]
+    needs: [changes, infra-plan, scripts, terraform]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Show what gate sees (TEMPORARY PROBE)
+      # Passes only on results known to be good, so a result GitHub adds later
+      # fails rather than slipping through (ADR 010)
+      - name: Fail unless every needed job passed or was skipped
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: echo "$NEEDS"
-
-      - name: Fail if any check failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: |
-          echo "❌ a required job failed or was cancelled"
-          exit 1
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "❌ needed jobs that didn't pass:"
+            echo "$bad"
+            exit 1
+          fi
+
+      # needs passed a matrix whose leg was cancelled before it got a runner,
+      # so also read each job's own conclusion (ADR 010). The job list can lag
+      # a job's completion, so wait briefly for every job to show as
+      # completed. This step skips itself by the job name gate, so that job
+      # must keep its name. An API error fails this step, which keeps the gate
+      # closed
+      - name: Fail if any job in this run didn't pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          for try in 1 2 3 4 5; do
+            jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name != "gate") | {conclusion, name, status}' | jq -s .)
+            pending=$(jq -r '.[] | select(.status != "completed") | .name' <<<"$jobs")
+            if [ -z "$pending" ]; then
+              break
+            fi
+            if [ "$try" -lt 5 ]; then
+              echo "⏳ waiting for jobs to show as completed (try $try of 5): $pending"
+              sleep 5
+            else
+              echo "⚠️ jobs still not completed after 5 tries: $pending"
+            fi
+          done
+          bad=$(jq -r '.[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.status)/\(.conclusion)"' <<<"$jobs")
+          if [ -n "$bad" ]; then
+            echo "❌ jobs that didn't pass:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "✅ every job in this run passed or was skipped"
 
       - name: Report success
         run: echo "✅ every required job passed or was skipped"
